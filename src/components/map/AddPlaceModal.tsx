@@ -1,6 +1,8 @@
-import React, { useState, useEffect } from 'react';
-import { X, Search, Star, Upload, MapPin, Trash2 } from 'lucide-react';
+import React, { useState, useEffect, useCallback } from 'react';
+import { X, Search, Star, Upload, MapPin, Trash2, FolderBookmark, Check } from 'lucide-react';
 import { searchPlaces, type PlaceSearchResult } from '../../utils/geocoding';
+import { useAuthStore } from '../../store/useAuthStore';
+import { supabase } from '../../lib/supabase';
 
 export interface NewPlaceData {
   name: string;
@@ -11,6 +13,13 @@ export interface NewPlaceData {
   rating: number;
   review: string;
   photos: File[];
+  selectedFolderIds: string[];
+}
+
+interface FolderOption {
+  id: string;
+  folderName: string;
+  isDefault: boolean;
 }
 
 interface AddPlaceModalProps {
@@ -19,6 +28,7 @@ interface AddPlaceModalProps {
   initialLocation: {
     lat: number;
     lng: number;
+    city: string;
     cityInfo: string;
     address: string;
   } | null;
@@ -37,6 +47,7 @@ export const AddPlaceModal: React.FC<AddPlaceModalProps> = ({
   focusColorClass = 'focus:border-indigo-500',
   themeColor = 'indigo',
 }) => {
+  const { user } = useAuthStore();
   const [name, setName] = useState('');
   const [cityInfo, setCityInfo] = useState('');
   const [address, setAddress] = useState('');
@@ -46,6 +57,12 @@ export const AddPlaceModal: React.FC<AddPlaceModalProps> = ({
   const [review, setReview] = useState('');
   const [photos, setPhotos] = useState<File[]>([]);
   const [previewUrls, setPreviewUrls] = useState<string[]>([]);
+
+  // 폴더 선택 상태
+  const [folders, setFolders] = useState<FolderOption[]>([]);
+  const [selectedFolderIds, setSelectedFolderIds] = useState<string[]>([]);
+  const [isLoadingFolders, setIsLoadingFolders] = useState<boolean>(false);
+  const [isFolderPickerOpen, setIsFolderPickerOpen] = useState<boolean>(false);
 
   const [searchResults, setSearchResults] = useState<PlaceSearchResult[]>([]);
   const [isSearching, setIsSearching] = useState(false);
@@ -60,10 +77,58 @@ export const AddPlaceModal: React.FC<AddPlaceModalProps> = ({
   };
   const scrollbarThumbClass = scrollbarColorMap[themeColor] || scrollbarColorMap.indigo;
 
+  // folders 테이블에서 사용자 폴더 목록 조회
+  const loadFolders = useCallback(async () => {
+    if (!user?.id) {
+      setFolders([]);
+      setSelectedFolderIds([]);
+      return;
+    }
+
+    setIsLoadingFolders(true);
+    try {
+      const { data, error } = await supabase
+        .from('folders')
+        .select('id, folder_name, is_default')
+        .eq('user_id', user.id)
+        .order('is_default', { ascending: false })
+        .order('sort_num', { ascending: true })
+        .order('created_at', { ascending: true });
+
+      if (error) throw error;
+
+      const options: FolderOption[] = (data ?? []).map((row) => ({
+        id: row.id,
+        folderName: row.folder_name,
+        isDefault: row.is_default === 'Y',
+      }));
+
+      setFolders(options);
+
+      // 기본 폴더('내 장소')는 항상 기본 선택 상태로 초기화
+      const defaultIds = options.filter((f) => f.isDefault).map((f) => f.id);
+      setSelectedFolderIds(defaultIds);
+    } catch (err) {
+      console.error('폴더 목록 조회 오류:', err);
+      setFolders([]);
+      setSelectedFolderIds([]);
+    } finally {
+      setIsLoadingFolders(false);
+    }
+  }, [user?.id]);
+
+  useEffect(() => {
+    if (isOpen) {
+      loadFolders();
+      setIsFolderPickerOpen(false);
+    }
+  }, [isOpen, loadFolders]);
+
+
   useEffect(() => {
     if (initialLocation) {
-      setCityInfo(initialLocation.cityInfo);
-      setAddress(initialLocation.address);
+      setCityInfo(initialLocation.cityInfo || initialLocation.city || '');
+      setAddress(initialLocation.address || '');
       setCoords({ lat: initialLocation.lat, lng: initialLocation.lng });
       setName('');
       setRating(5);
@@ -77,9 +142,15 @@ export const AddPlaceModal: React.FC<AddPlaceModalProps> = ({
     const timer = setTimeout(async () => {
       if (name.trim().length >= 2 && showDropdown) {
         setIsSearching(true);
-        const results = await searchPlaces(name, coords.lat, coords.lng);
-        setSearchResults(results);
-        setIsSearching(false);
+        try {
+          const results = await searchPlaces(name, coords.lat, coords.lng);
+          setSearchResults(Array.isArray(results) ? results : []);
+        } catch (err) {
+          console.error('장소 검색 오류:', err);
+          setSearchResults([]);
+        } finally {
+          setIsSearching(false);
+        }
       } else {
         setSearchResults([]);
       }
@@ -87,6 +158,14 @@ export const AddPlaceModal: React.FC<AddPlaceModalProps> = ({
 
     return () => clearTimeout(timer);
   }, [name, showDropdown, coords.lat, coords.lng]);
+
+  const handleToggleFolder = (folder: FolderOption) => {
+    if (folder.isDefault) return;
+
+    setSelectedFolderIds((prev) =>
+      prev.includes(folder.id) ? prev.filter((id) => id !== folder.id) : [...prev, folder.id]
+    );
+  };
 
   const handleSelectSearchResult = (item: PlaceSearchResult) => {
     const placeName = item.name || item.display_name.split(',')[0];
@@ -101,6 +180,10 @@ export const AddPlaceModal: React.FC<AddPlaceModalProps> = ({
         item.address.town ||
         item.address.village ||
         item.address.state ||
+        item.address.province ||
+        item.address.county ||
+        item.address.municipality ||
+        item.address.borough ||
         '';
       if (country && city) {
         setCityInfo(`${country}, ${city}`);
@@ -139,6 +222,10 @@ export const AddPlaceModal: React.FC<AddPlaceModalProps> = ({
       return;
     }
 
+    // '내 장소' 기본 폴더 ID는 무조건 포함하고 중복 제거
+    const defaultFolderIds = folders.filter((f) => f.isDefault).map((f) => f.id);
+    const finalFolderIds = Array.from(new Set([...defaultFolderIds, ...selectedFolderIds]));
+
     onSubmit({
       name: name.trim(),
       cityInfo: cityInfo.trim(),
@@ -148,17 +235,19 @@ export const AddPlaceModal: React.FC<AddPlaceModalProps> = ({
       rating,
       review: review.trim(),
       photos,
+      selectedFolderIds: finalFolderIds,
     });
   };
 
   if (!isOpen) return null;
 
+  const selectedFolders = folders.filter((f) => selectedFolderIds.includes(f.id));
+
   return (
     <div className="fixed inset-0 z-[3000] flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs">
-      {/* 💡 세로 길이를 압축하고 커스텀 얇은 스크롤바 적용 */}
       <div className={`w-full max-w-lg max-h-[85vh] overflow-y-auto rounded-3xl bg-white p-5 shadow-2xl animate-in fade-in zoom-in-95 duration-150 scrollbar-thin scrollbar-thumb-rounded-full ${scrollbarThumbClass} scrollbar-track-transparent`}>
         
-        {/* 헤더 (타이틀 축소) */}
+        {/* 헤더 */}
         <div className="mb-3 flex items-center justify-between border-b border-slate-100 pb-2.5">
           <h2 className="text-base font-bold text-slate-800">장소 등록</h2>
           <button
@@ -195,10 +284,10 @@ export const AddPlaceModal: React.FC<AddPlaceModalProps> = ({
                 {isSearching ? (
                   <div className="p-2 text-center text-[11px] text-slate-500">검색 중...</div>
                 ) : (
-                  searchResults.map((item) => (
+                  searchResults.map((item, idx) => (
                     <button
                       type="button"
-                      key={item.place_id}
+                      key={item.place_id || idx}
                       onClick={() => handleSelectSearchResult(item)}
                       className="flex w-full flex-col border-b border-slate-100 px-3 py-2 text-left last:border-none hover:bg-slate-50 transition-colors cursor-pointer"
                     >
@@ -245,21 +334,115 @@ export const AddPlaceModal: React.FC<AddPlaceModalProps> = ({
             </div>
           </div>
 
+          <div className="relative">
+            <label className="mb-1 block text-xs font-semibold text-slate-700">
+              폴더 지정 <span className="text-[11px] font-normal text-slate-400">(복수 선택 가능)</span>
+            </label>
+
+            <button
+              type="button"
+              disabled={isLoadingFolders}
+              onClick={() => setIsFolderPickerOpen((prev) => !prev)}
+              className={`flex min-h-[40px] w-full flex-wrap items-center justify-between gap-1.5 rounded-xl border border-slate-300 bg-slate-50/50 px-3 py-2 text-left text-xs text-slate-800 focus:bg-white focus:outline-none cursor-pointer ${focusColorClass}`}
+            >
+              <div className="flex flex-wrap items-center gap-1.5">
+                <FolderBookmark className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                {isLoadingFolders ? (
+                  <span className="text-slate-400">폴더 불러오는 중...</span>
+                ) : selectedFolders.length > 0 ? (
+                  selectedFolders.map((folder) => (
+                    <span
+                      key={folder.id}
+                      className="inline-flex items-center gap-1 rounded-lg bg-slate-200/80 px-2 py-0.5 text-[11px] font-medium text-slate-700"
+                    >
+                      {folder.folderName}
+                      {!folder.isDefault && (
+                        <span
+                          role="button"
+                          tabIndex={0}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleToggleFolder(folder);
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              handleToggleFolder(folder);
+                            }
+                          }}
+                          className="rounded-full p-0.5 hover:bg-slate-300/80 cursor-pointer"
+                        >
+                          <X className="h-3 w-3" />
+                        </span>
+                      )}
+                    </span>
+                  ))
+                ) : (
+                  <span className="text-slate-500">내 장소</span>
+                )}
+              </div>
+              <span className="text-[11px] font-medium text-slate-400 shrink-0">
+                {isFolderPickerOpen ? '닫기' : '폴더 선택'}
+              </span>
+            </button>
+
+            {isFolderPickerOpen && !isLoadingFolders && (
+              <div className="absolute z-20 mt-1 max-h-44 w-full overflow-y-auto rounded-xl border border-slate-200 bg-white p-1.5 shadow-xl">
+                {folders.length === 0 ? (
+                  <div className="px-3 py-2 text-xs text-slate-400">
+                    등록된 폴더가 없습니다. 저장 시 내 장소에 자동 포함됩니다.
+                  </div>
+                ) : (
+                  folders.map((folder) => {
+                    const isChecked = folder.isDefault || selectedFolderIds.includes(folder.id);
+                    return (
+                      <button
+                        type="button"
+                        key={folder.id}
+                        disabled={folder.isDefault}
+                        onClick={() => handleToggleFolder(folder)}
+                        className={`flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-xs transition-colors ${
+                          folder.isDefault
+                            ? 'bg-slate-50 text-slate-500 cursor-default'
+                            : 'text-slate-700 hover:bg-slate-100 cursor-pointer'
+                        }`}
+                      >
+                        <span className="flex items-center gap-2 font-medium">
+                          <span>{folder.folderName}</span>
+                          {folder.isDefault && (
+                            <span className="rounded bg-slate-200 px-1.5 py-0.5 text-[10px] text-slate-600">
+                              기본 포함
+                            </span>
+                          )}
+                        </span>
+                        <span
+                          className={`flex h-4 w-4 items-center justify-center rounded border ${
+                            isChecked
+                              ? 'border-slate-800 bg-slate-800 text-white'
+                              : 'border-slate-300 bg-white'
+                          }`}
+                        >
+                          {isChecked && <Check className="h-3 w-3" />}
+                        </span>
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+            )}
+          </div>
+          
           <div>
             <label className="mb-1 block text-xs font-semibold text-slate-700">별점</label>
             <div className="flex items-center gap-1">
               {[1, 2, 3, 4, 5].map((star) => {
                 const currentVal = hoverRating ?? rating;
-                
-                // 각 별이 채워진 상태 판단 (0: 빈 별, 0.5: 반쪽, 1: 꽉 찬 별)
                 const fillStatus = currentVal >= star ? 1 : currentVal >= star - 0.5 ? 0.5 : 0;
 
                 return (
                   <div key={star} className="relative p-0.5 flex items-center cursor-pointer">
-                    {/* 1. 배경 (빈 별) */}
                     <Star className="h-5 w-5 text-slate-200" />
-
-                    {/* 2. 채워진 별 (0.5 또는 1.0에 따라 클리핑 처리) */}
                     {fillStatus > 0 && (
                       <div 
                         className="absolute top-0.5 left-0.5 overflow-hidden pointer-events-none"
@@ -268,16 +451,12 @@ export const AddPlaceModal: React.FC<AddPlaceModalProps> = ({
                         <Star className="h-5 w-5 fill-amber-400 text-amber-400" />
                       </div>
                     )}
-
-                    {/* 3. 왼쪽 반 영역 (X.5점) 클릭 및 호버 */}
                     <div
                       className="absolute top-0 left-0 w-1/2 h-full z-10"
                       onClick={() => setRating(star - 0.5)}
                       onMouseEnter={() => setHoverRating(star - 0.5)}
                       onMouseLeave={() => setHoverRating(null)}
                     />
-
-                    {/* 4. 오른쪽 반 영역 (X.0점) 클릭 및 호버 */}
                     <div
                       className="absolute top-0 right-0 w-1/2 h-full z-10"
                       onClick={() => setRating(star)}

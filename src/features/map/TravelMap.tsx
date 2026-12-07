@@ -271,6 +271,7 @@ export const TravelMap: React.FC = () => {
         zoomControl: false,
       }).setView(defaultCenter, defaultZoom);
 
+      // 💡 타일 디자인 적용
       L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
         maxZoom: 19,
         attribution: '&copy; OpenStreetMap contributors',
@@ -286,14 +287,16 @@ export const TravelMap: React.FC = () => {
         setIsLoadingCity(true);
 
         const geoData = await reverseGeocode(lat, lng);
+        console.log('GeoData:', geoData);
         setIsLoadingCity(false);
 
         const newLoc: ClickedLocation = {
           lat,
           lng,
           city: geoData.city,
-          cityInfo: geoData.formattedCity,
-          address: geoData.fullAddress,
+          // 💡 geocoding.ts가 formattedCity로 주거나 cityInfo로 줄 때 둘 다 안전하게 처리
+          cityInfo: (geoData as any).cityInfo || (geoData as any).formattedCity || '선택한 지역',
+          address: geoData.address,
         };
 
         setClickedLoc(newLoc);
@@ -303,7 +306,7 @@ export const TravelMap: React.FC = () => {
         }
 
         const clickMarker = L.marker([lat, lng]).addTo(map);
-        clickMarker.bindPopup(`<b>${geoData.formattedCity}</b>`).openPopup();
+        clickMarker.bindPopup(`<b>${newLoc.cityInfo}</b>`).openPopup();
         clickMarkerRef.current = clickMarker;
       });
 
@@ -340,11 +343,6 @@ export const TravelMap: React.FC = () => {
             } catch (err) {
               console.error('지역명 조회 실패:', err);
             }
-            /*
-            const newMarker = L.marker([latitude, longitude]).addTo(mapInstanceRef.current);
-            newMarker.bindPopup(`<b>${regionName}</b>`).openPopup();
-            markerRef.current = newMarker;
-            */
           }
         },
         (error) => {

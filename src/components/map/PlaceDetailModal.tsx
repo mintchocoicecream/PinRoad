@@ -1,6 +1,13 @@
-import React, { useState, useEffect } from 'react';
-import { X, Star, MapPin, Trash2, Edit3, ZoomIn, ChevronLeft, ChevronRight } from 'lucide-react';
+import React, { useState, useEffect, useCallback } from 'react';
+import { X, Star, MapPin, Trash2, Edit3, ZoomIn, ChevronLeft, ChevronRight, FolderBookmark, Check } from 'lucide-react';
 import type { Place } from '../../types/place';
+import { supabase } from '../../lib/supabase';
+
+interface FolderOption {
+  id: string;
+  folderName: string;
+  isDefault: boolean;
+}
 
 interface PlaceDetailModalProps {
   isOpen: boolean;
@@ -8,8 +15,8 @@ interface PlaceDetailModalProps {
   place: Place | null;
   currentUserId?: string;
   onDelete: (placeId: string) => void;
-  onUpdate: (placeId: string, updatedData: Partial<Place>) => void;
-  themeColorClass?: string;
+  onUpdate: (placeId: string, updatedData: Partial<Place>, folderIds?: string[]) => void;
+  themeColorClass?: string; 
   focusColorClass?: string;
   themeColor?: string;
 }
@@ -33,6 +40,13 @@ export const PlaceDetailModal: React.FC<PlaceDetailModalProps> = ({
   const [hoverRating, setHoverRating] = useState<number | null>(null);
   const [review, setReview] = useState('');
 
+  // 폴더 상태
+  const [folders, setFolders] = useState<FolderOption[]>([]);
+  const [selectedFolderIds, setSelectedFolderIds] = useState<string[]>([]);
+  const [initialFolderIds, setInitialFolderIds] = useState<string[]>([]);
+  const [isLoadingFolders, setIsLoadingFolders] = useState<boolean>(false);
+  const [isFolderPickerOpen, setIsFolderPickerOpen] = useState<boolean>(false);
+
   // 💡 사진 확대 보기 및 슬라이드를 위한 상태 (인덱스 관리)
   const [currentImageIndex, setCurrentImageIndex] = useState<number | null>(null);
 
@@ -44,24 +58,125 @@ export const PlaceDetailModal: React.FC<PlaceDetailModalProps> = ({
   };
   const scrollbarThumbClass = scrollbarColorMap[themeColor] || scrollbarColorMap.indigo;
 
+  // 사용자 폴더 목록 및 현재 장소가 속한 folder_places 조회
+  const loadFolderState = useCallback(async () => {
+    const ownerId = place?.user_id || currentUserId;
+    if (!place?.id || !ownerId) return;
+
+    setIsLoadingFolders(true);
+    try {
+      const [{ data: folderRows, error: foldersError }, { data: linkedRows, error: linkedError }] =
+        await Promise.all([
+          supabase
+            .from('folders')
+            .select('id, folder_name, is_default')
+            .eq('user_id', ownerId)
+            .order('is_default', { ascending: false })
+            .order('sort_num', { ascending: true })
+            .order('created_at', { ascending: true }),
+          supabase
+            .from('folder_places')
+            .select('folder_id')
+            .eq('place_id', place.id),
+        ]);
+
+      if (foldersError) throw foldersError;
+      if (linkedError) throw linkedError;
+
+      const options: FolderOption[] = (folderRows ?? []).map((row) => ({
+        id: row.id,
+        folderName: row.folder_name,
+        isDefault: row.is_default === 'Y',
+      }));
+
+      const defaultIds = options.filter((f) => f.isDefault).map((f) => f.id);
+      const linkedIds = (linkedRows ?? []).map((row) => row.folder_id);
+      const mergedIds = Array.from(new Set([...defaultIds, ...linkedIds]));
+
+      setFolders(options);
+      setSelectedFolderIds(mergedIds);
+      setInitialFolderIds(mergedIds);
+    } catch (err) {
+      console.error('장소 폴더 정보 조회 실패:', err);
+      setFolders([]);
+      setSelectedFolderIds([]);
+      setInitialFolderIds([]);
+    } finally {
+      setIsLoadingFolders(false);
+    }
+  }, [place?.id, place?.user_id, currentUserId]);
+
   useEffect(() => {
-    if (place) {
+    if (isOpen && place) {
       setName(place.name);
       setCityInfo(`${place.country}, ${place.city}`);
       setAddress(place.address);
       setRating(place.rating);
       setReview(place.review || '');
       setIsEditing(false);
+      setIsFolderPickerOpen(false);
       setCurrentImageIndex(null);
+
+      loadFolderState();
     }
-  }, [place]);
+  }, [isOpen, place, loadFolderState]);
 
   if (!isOpen || !place) return null;
 
   const isAuthor = currentUserId === place.user_id;
 
-  const handleSaveEdit = () => {
+  const handleToggleFolder = (folder: FolderOption) => {
+    if (!isEditing || folder.isDefault) return;
+
+    setSelectedFolderIds((prev) =>
+      prev.includes(folder.id) ? prev.filter((id) => id !== folder.id) : [...prev, folder.id]
+    );
+  };
+
+  // folder_places 변경분 동기화
+  const syncFolderPlaces = async (finalFolderIds: string[]) => {
+    if (!place.user_id) return;
+
+    const toAdd = finalFolderIds.filter((id) => !initialFolderIds.includes(id));
+    const toRemove = initialFolderIds.filter((id) => !finalFolderIds.includes(id));
+
+    if (toAdd.length > 0) {
+      const { error: insertError } = await supabase.from('folder_places').upsert(
+        toAdd.map((folderId, index) => ({
+          folder_id: folderId,
+          place_id: place.id,
+          user_id: place.user_id,
+          sort_num: index,
+        })),
+        { onConflict: 'folder_id,place_id', ignoreDuplicates: true }
+      );
+      if (insertError) {
+        console.error('폴더 연결 추가 실패:', insertError);
+      }
+    }
+
+    if (toRemove.length > 0) {
+      const { error: deleteError } = await supabase
+        .from('folder_places')
+        .delete()
+        .eq('place_id', place.id)
+        .eq('user_id', place.user_id)
+        .in('folder_id', toRemove);
+      if (deleteError) {
+        console.error('폴더 연결 해제 실패:', deleteError);
+      }
+    }
+
+    setInitialFolderIds(finalFolderIds);
+  };
+
+  const handleSaveEdit = async () => {
     const [country, city] = cityInfo.split(',').map((s) => s.trim());
+    const defaultFolderIds = folders.filter((f) => f.isDefault).map((f) => f.id);
+    const finalFolderIds = Array.from(new Set([...defaultFolderIds, ...selectedFolderIds]));
+
+    await syncFolderPlaces(finalFolderIds);
+
     onUpdate(place.id, {
       name,
       country: country || place.country,
@@ -69,8 +184,21 @@ export const PlaceDetailModal: React.FC<PlaceDetailModalProps> = ({
       address,
       rating,
       review,
-    });
+    },finalFolderIds
+  );
     setIsEditing(false);
+    setIsFolderPickerOpen(false);
+  };
+
+  const handleCancelEdit = () => {
+    setName(place.name);
+    setCityInfo(`${place.country}, ${place.city}`);
+    setAddress(place.address);
+    setRating(place.rating);
+    setReview(place.review || '');
+    setSelectedFolderIds(initialFolderIds);
+    setIsEditing(false);
+    setIsFolderPickerOpen(false);
   };
 
   // 💡 이전 사진으로 이동
@@ -88,6 +216,8 @@ export const PlaceDetailModal: React.FC<PlaceDetailModalProps> = ({
       setCurrentImageIndex((prev) => (prev === place.image_urls.length - 1 ? 0 : (prev as number) + 1));
     }
   };
+
+  const selectedFolders = folders.filter((f) => selectedFolderIds.includes(f.id));
 
   return (
     <div className="fixed inset-0 z-[4000] flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs">
@@ -145,6 +275,121 @@ export const PlaceDetailModal: React.FC<PlaceDetailModalProps> = ({
                 className="w-full bg-transparent text-slate-700 focus:outline-none disabled:cursor-not-allowed"
               />
             </div>
+          </div>
+
+          <div className="relative">
+            <label className="mb-1 block text-xs font-semibold text-slate-700">
+              폴더 {isEditing && <span className="text-[11px] font-normal text-slate-400">(복수 선택 가능)</span>}
+            </label>
+
+            {isEditing ? (
+              <>
+                <button
+                  type="button"
+                  disabled={isLoadingFolders}
+                  onClick={() => setIsFolderPickerOpen((prev) => !prev)}
+                  className={`flex min-h-[40px] w-full flex-wrap items-center justify-between gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-2 text-left text-xs text-slate-800 focus:outline-none cursor-pointer ${focusColorClass}`}
+                >
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <FolderBookmark className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                    {isLoadingFolders ? (
+                      <span className="text-slate-400">폴더 불러오는 중...</span>
+                    ) : selectedFolders.length > 0 ? (
+                      selectedFolders.map((folder) => (
+                        <span
+                          key={folder.id}
+                          className="inline-flex items-center gap-1 rounded-lg bg-slate-200/80 px-2 py-0.5 text-[11px] font-medium text-slate-700"
+                        >
+                          {folder.folderName}
+                          {!folder.isDefault && (
+                            <span
+                              role="button"
+                              tabIndex={0}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleToggleFolder(folder);
+                              }}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter' || e.key === ' ') {
+                                  e.preventDefault();
+                                  e.stopPropagation();
+                                  handleToggleFolder(folder);
+                                }
+                              }}
+                              className="rounded-full p-0.5 hover:bg-slate-300/80 cursor-pointer"
+                            >
+                              <X className="h-3 w-3" />
+                            </span>
+                          )}
+                        </span>
+                      ))
+                    ) : (
+                      <span className="text-slate-400">선택된 폴더 없음</span>
+                    )}
+                  </div>
+                  <span className="text-[11px] font-medium text-slate-400 shrink-0">
+                    {isFolderPickerOpen ? '닫기' : '폴더 선택'}
+                  </span>
+                </button>
+
+                {isFolderPickerOpen && !isLoadingFolders && (
+                  <div className="absolute z-20 mt-1 max-h-44 w-full overflow-y-auto rounded-xl border border-slate-200 bg-white p-1.5 shadow-xl">
+                    {folders.map((folder) => {
+                      const isChecked = folder.isDefault || selectedFolderIds.includes(folder.id);
+                      return (
+                        <button
+                          type="button"
+                          key={folder.id}
+                          disabled={folder.isDefault}
+                          onClick={() => handleToggleFolder(folder)}
+                          className={`flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-xs transition-colors ${
+                            folder.isDefault
+                              ? 'bg-slate-50 text-slate-500 cursor-default'
+                              : 'text-slate-700 hover:bg-slate-100 cursor-pointer'
+                          }`}
+                        >
+                          <span className="flex items-center gap-2 font-medium">
+                            <span>{folder.folderName}</span>
+                            {folder.isDefault && (
+                              <span className="rounded bg-slate-200 px-1.5 py-0.5 text-[10px] text-slate-600">
+                                기본 포함
+                              </span>
+                            )}
+                          </span>
+                          <span
+                            className={`flex h-4 w-4 items-center justify-center rounded border ${
+                              isChecked
+                                ? 'border-slate-800 bg-slate-800 text-white'
+                                : 'border-slate-300 bg-white'
+                            }`}
+                          >
+                            {isChecked && <Check className="h-3 w-3" />}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </>
+            ) : (
+              <div className="flex min-h-[40px] w-full flex-wrap items-center gap-1.5 rounded-xl border border-slate-300 bg-slate-50 px-3 py-2 text-xs">
+                <FolderBookmark className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                {isLoadingFolders ? (
+                  <span className="text-slate-400">폴더 불러오는 중...</span>
+                ) : selectedFolders.length > 0 ? (
+                  selectedFolders.map((folder) => (
+                    <span
+                      key={folder.id}
+                      className="inline-flex items-center rounded-lg bg-white px-2 py-0.5 text-[11px] font-medium text-slate-700 border border-slate-200"
+                    >
+                      {folder.folderName}
+                    </span>
+                  ))
+                ) : (
+                  <span className="text-slate-400">지정된 폴더 없음</span>
+                )}
+              </div>
+            )}
           </div>
 
           <div>
@@ -247,7 +492,7 @@ export const PlaceDetailModal: React.FC<PlaceDetailModalProps> = ({
                   <>
                     <button
                       type="button"
-                      onClick={() => setIsEditing(false)}
+                      onClick={handleCancelEdit}
                       className="rounded-xl border border-slate-300 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
                     >
                       취소

@@ -84,18 +84,7 @@ export const PlacesView: React.FC = () => {
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [sortBy, setSortBy] = useState<'name' | 'rating' | 'date'>('name');
 
-  // 예시 장소 목록 데이터
-  const [places, setPlaces] = useState<PlaceItem[]>([
-    {
-      id: '1',
-      name: '블루보틀 신사 카페',
-      country: '대한민국',
-      city: '서울',
-      rating: 4.5,
-      comment: '통창으로 들어오는 햇살이 너무 예쁘고 라떼가 정말 고소했던 곳. 조용히 책 읽기에도 좋음.',
-      imageUrls: ['https://images.unsplash.com/photo-1501339847302-ac426a4a7cbb?auto=format&fit=crop&q=80&w=300'],
-      createdAt: '2026-05-12',
-    },
+  const myPlacesFolder = [
     {
       id: '2',
       name: '시부야 스카이 전망대',
@@ -118,8 +107,37 @@ export const PlacesView: React.FC = () => {
       comment: '밤에 광안대교 야경을 보며 걷기 좋은 바닷가 코스. 주변에 예쁜 소품샵과 카페가 많다.',
       imageUrls: ['https://images.unsplash.com/photo-1507525428034-b723cf961d3e?auto=format&fit=crop&q=80&w=300'],
       createdAt: '2026-02-15',
-    },
-  ]);
+    },];
+
+const favCafesFolder = [
+    {
+      id: '1',
+      name: '블루보틀 신사 카페',
+      country: '대한민국',
+      city: '서울',
+      rating: 4.5,
+      comment: '통창으로 들어오는 햇살이 너무 예쁘고 라떼가 정말 고소했던 곳. 조용히 책 읽기에도 좋음.',
+      imageUrls: ['https://images.unsplash.com/photo-1501339847302-ac426a4a7cbb?auto=format&fit=crop&q=80&w=300'],
+      createdAt: '2026-05-12',
+    },];
+
+const japanTripFolder = [
+    {
+      id: '2',
+      name: '시부야 스카이 전망대',
+      country: '일본',
+      city: '도쿄',
+      rating: 5.0,
+      comment: '도쿄 전경이 360도로 한눈에 들어오는 야경 명소. 노을 질 때 방문하는 것을 강력 추천함!',
+      imageUrls: [
+        'https://images.unsplash.com/photo-1503899036084-c55cdd92da26?auto=format&fit=crop&q=80&w=300',
+        'https://images.unsplash.com/photo-1540959733332-eab4deabeeaf?auto=format&fit=crop&q=80&w=300'
+      ],
+      createdAt: '2026-06-01',
+    },];
+
+  // 예시 장소 목록 데이터
+  const [places, setPlaces] = useState<PlaceItem[]>(myPlacesFolder);
 
   // 검색 및 정렬 로직
   const filteredPlaces = places
@@ -159,7 +177,16 @@ export const PlacesView: React.FC = () => {
               return (
                 <button
                   key={folder.id}
-                  onClick={() => setSelectedFolderId(folder.id)}
+                  onClick={() => {
+                    setSelectedFolderId(folder.id)
+                    if (folder.id === 'japan-trip') {
+                        setPlaces(japanTripFolder);
+                    }else if (folder.id === 'fav-cafes') {  
+                        setPlaces(favCafesFolder);
+                    }else {
+                        setPlaces(myPlacesFolder);
+                    }
+                  }}
                   className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-semibold shrink-0 transition-all cursor-pointer ${
                     isSelected
                       ? currentTheme.activeBtn
