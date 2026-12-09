@@ -2,6 +2,7 @@ import React, { useState, useEffect, useCallback } from 'react';
 import { X, Star, MapPin, Trash2, Edit3, ZoomIn, ChevronLeft, ChevronRight, FolderBookmark, Check } from 'lucide-react';
 import type { Place } from '../../types/place';
 import { supabase } from '../../lib/supabase';
+import { FolderCreateModal } from '../folders/FolderCreateModal';
 
 interface FolderOption {
   id: string;
@@ -51,10 +52,11 @@ export const PlaceDetailModal: React.FC<PlaceDetailModalProps> = ({
   const [currentImageIndex, setCurrentImageIndex] = useState<number | null>(null);
 
   const scrollbarColorMap: Record<string, string> = {
-    indigo: 'scrollbar-thumb-indigo-300 hover:scrollbar-thumb-indigo-400',
-    emerald: 'scrollbar-thumb-emerald-300 hover:scrollbar-thumb-emerald-400',
-    amber: 'scrollbar-thumb-amber-300 hover:scrollbar-thumb-amber-400',
-    rose: 'scrollbar-thumb-rose-300 hover:scrollbar-thumb-rose-400',
+    grape: 'scrollbar-thumb-indigo-300 hover:scrollbar-thumb-indigo-400',
+    melon: 'scrollbar-thumb-emerald-300 hover:scrollbar-thumb-emerald-400',
+    banana: 'scrollbar-thumb-yellow-300 hover:scrollbar-thumb-yellow-400',
+    orange: 'scrollbar-thumb-amber-300 hover:scrollbar-thumb-amber-400',
+    strawberry: 'scrollbar-thumb-rose-300 hover:scrollbar-thumb-rose-400',
   };
   const scrollbarThumbClass = scrollbarColorMap[themeColor] || scrollbarColorMap.indigo;
 
@@ -580,5 +582,7 @@ export const PlaceDetailModal: React.FC<PlaceDetailModalProps> = ({
         </div>
       )}
     </div>
+    
   );
+  
 };

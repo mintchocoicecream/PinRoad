@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { 
   FolderBookmark, 
   Plus, 
@@ -11,6 +11,8 @@ import {
 } from 'lucide-react';
 import { useAuthStore } from '../../store/useAuthStore';
 import { useSettingsStore } from '../../store/useSettingsStore'; // 💡 테마 상태 스토어 임포트
+import { supabase } from '../../lib/supabase';
+import { FolderCreateModal, type CreatedFolderItem } from '../../components/folders/FolderCreateModal';
 
 interface PlaceItem {
   id: string;
@@ -32,7 +34,7 @@ interface Folder {
 export const PlacesView: React.FC = () => {
   const { user } = useAuthStore();
   const { themeColor } = useSettingsStore(); // 💡 환경설정 테마 색상 가져오기
-
+  
   // 💡 테마별 동적 클래스 정의
   const themeClasses: Record<string, {
     activeBtn: string;
@@ -75,76 +77,156 @@ export const PlacesView: React.FC = () => {
   const currentTheme = themeClasses[themeColor] || themeClasses.grape;
 
   // --- 상태 관리 (추후 Supabase 연동 시 교체) ---
-  const [folders, setFolders] = useState<Folder[]>([
-    { id: 'my-places', name: '내 장소', isDefault: true },
-    { id: 'fav-cafes', name: '분위기 좋은 카페 모음', isDefault: false },
-    { id: 'japan-trip', name: '2026 도쿄 여행 발자취', isDefault: false },
-  ]);
-  const [selectedFolderId, setSelectedFolderId] = useState<string>('my-places');
+  const [folders, setFolders] = useState<Folder[]>([]);
+  const [selectedFolderId, setSelectedFolderId] = useState<string>('');
+  const [places, setPlaces] = useState<PlaceItem[]>([]);
+  
+  const [isLoadingFolders, setIsLoadingFolders] = useState<boolean>(false);
+  const [isLoadingPlaces, setIsLoadingPlaces] = useState<boolean>(false);
+
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [sortBy, setSortBy] = useState<'name' | 'rating' | 'date'>('name');
 
-  const myPlacesFolder = [
-    {
-      id: '2',
-      name: '시부야 스카이 전망대',
-      country: '일본',
-      city: '도쿄',
-      rating: 5.0,
-      comment: '도쿄 전경이 360도로 한눈에 들어오는 야경 명소. 노을 질 때 방문하는 것을 강력 추천함!',
-      imageUrls: [
-        'https://images.unsplash.com/photo-1503899036084-c55cdd92da26?auto=format&fit=crop&q=80&w=300',
-        'https://images.unsplash.com/photo-1540959733332-eab4deabeeaf?auto=format&fit=crop&q=80&w=300'
-      ],
-      createdAt: '2026-06-01',
-    },
-    {
-      id: '3',
-      name: '광안리 해수욕장 산책로',
-      country: '대한민국',
-      city: '부산',
-      rating: 4.8,
-      comment: '밤에 광안대교 야경을 보며 걷기 좋은 바닷가 코스. 주변에 예쁜 소품샵과 카페가 많다.',
-      imageUrls: ['https://images.unsplash.com/photo-1507525428034-b723cf961d3e?auto=format&fit=crop&q=80&w=300'],
-      createdAt: '2026-02-15',
-    },];
+  const [isCreateFolderOpen, setIsCreateFolderOpen] = useState<boolean>(false);
 
-const favCafesFolder = [
-    {
-      id: '1',
-      name: '블루보틀 신사 카페',
-      country: '대한민국',
-      city: '서울',
-      rating: 4.5,
-      comment: '통창으로 들어오는 햇살이 너무 예쁘고 라떼가 정말 고소했던 곳. 조용히 책 읽기에도 좋음.',
-      imageUrls: ['https://images.unsplash.com/photo-1501339847302-ac426a4a7cbb?auto=format&fit=crop&q=80&w=300'],
-      createdAt: '2026-05-12',
-    },];
+  const handleFolderCreated = (newFolder: CreatedFolderItem) => {
+    setFolders((prev) => [...prev, newFolder]);
+    setSelectedFolderId(newFolder.id);
+  };
 
-const japanTripFolder = [
-    {
-      id: '2',
-      name: '시부야 스카이 전망대',
-      country: '일본',
-      city: '도쿄',
-      rating: 5.0,
-      comment: '도쿄 전경이 360도로 한눈에 들어오는 야경 명소. 노을 질 때 방문하는 것을 강력 추천함!',
-      imageUrls: [
-        'https://images.unsplash.com/photo-1503899036084-c55cdd92da26?auto=format&fit=crop&q=80&w=300',
-        'https://images.unsplash.com/photo-1540959733332-eab4deabeeaf?auto=format&fit=crop&q=80&w=300'
-      ],
-      createdAt: '2026-06-01',
-    },];
+  // 1. Supabase folders 목록 조회
+  const loadFolders = useCallback(async () => {
+    if (!user?.id) {
+      setFolders([]);
+      setSelectedFolderId('');
+      return;
+    }
 
-  // 예시 장소 목록 데이터
-  const [places, setPlaces] = useState<PlaceItem[]>(myPlacesFolder);
+    setIsLoadingFolders(true);
+
+    try {
+      const { data, error } = await supabase
+        .from('folders')
+        .select('id, folder_name, is_default, sort_num, created_at')
+        .eq('user_id', user.id)
+        .order('is_default', { ascending: false })
+        .order('sort_num', { ascending: true })
+        .order('created_at', { ascending: true });
+
+      if (error) throw error;
+
+      const mappedFolders: Folder[] = (data ?? []).map((row) => ({
+        id: row.id,
+        name: row.folder_name,
+        isDefault: row.is_default === 'Y',
+      }));
+
+      setFolders(mappedFolders);
+
+      if (mappedFolders.length > 0) {
+        setSelectedFolderId((prev) => {
+          const stillExists = mappedFolders.some((f) => f.id === prev);
+          if (stillExists) return prev;
+          const defaultFolder = mappedFolders.find((f) => f.isDefault);
+          return defaultFolder ? defaultFolder.id : mappedFolders[0].id;
+        });
+      } else {
+        setSelectedFolderId('');
+      }
+    } catch (err) {
+      console.error('폴더 목록 조회 실패:', err);
+      setFolders([]);
+    } finally {
+      setIsLoadingFolders(false);
+    }
+  }, [user?.id]);
+
+  // 2. 선택된 폴더에 속한 장소 목록 조회
+  const loadPlacesByFolder = useCallback(async (folderId: string) => {
+    if (!folderId) {
+      setPlaces([]);
+      return;
+    }
+
+    setIsLoadingPlaces(true);
+    try {
+      const { data: linkedRows, error: linkedError } = await supabase
+        .from('folder_places')
+        .select('place_id, sort_num')
+        .eq('folder_id', folderId)
+        .order('sort_num', { ascending: true });
+
+      if (linkedError) throw linkedError;
+
+      const placeIds = Array.from(
+        new Set((linkedRows ?? []).map((row) => row.place_id).filter(Boolean))
+      );
+
+      if (placeIds.length === 0) {
+        setPlaces([]);
+        return;
+      }
+
+      const { data: placeRows, error: placesError } = await supabase
+        .from('places')
+        .select('*')
+        .in('id', placeIds);
+
+      if (placesError) throw placesError;
+
+      // folder_places의 placeIds 순서를 유지하며 매핑
+      const placeMap = new Map(
+        (placeRows ?? []).map((row) => [
+          row.id,
+          {
+            id: row.id,
+            name: row.name ?? '',
+            country: row.country ?? '',
+            city: row.city ?? '',
+            rating: Number(row.rating ?? 0),
+            comment: row.comment ?? row.review ?? '',
+            imageUrls: Array.isArray(row.image_urls)
+              ? row.image_urls
+              : Array.isArray(row.imageUrls)
+              ? row.imageUrls
+              : [],
+            createdAt: row.created_at ?? row.createdAt ?? '',
+          } as PlaceItem,
+        ])
+      );
+
+      const orderedPlaces = placeIds
+        .map((id) => placeMap.get(id))
+        .filter((item): item is PlaceItem => Boolean(item));
+
+      setPlaces(orderedPlaces);
+    } catch (err) {
+      console.error('폴더 내 장소 목록 조회 실패:', err);
+      setPlaces([]);
+    } finally {
+      setIsLoadingPlaces(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadFolders();
+  }, [loadFolders]);
+
+  useEffect(() => {
+    if (selectedFolderId) {
+      loadPlacesByFolder(selectedFolderId);
+    } else {
+      setPlaces([]);
+    }
+  }, [selectedFolderId, loadPlacesByFolder]);
 
   // 검색 및 정렬 로직
   const filteredPlaces = places
-    .filter((place) => 
-      place.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      place.city.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      place.country.toLowerCase().includes(searchQuery.toLowerCase())
+    .filter(
+      (place) =>
+        place.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
+        place.city.toLowerCase().includes(searchQuery.toLowerCase()) ||
+        place.country.toLowerCase().includes(searchQuery.toLowerCase())
     )
     .sort((a, b) => {
       if (sortBy === 'name') {
@@ -156,11 +238,12 @@ const japanTripFolder = [
       }
     });
 
+    const selectedFolderName =
+    folders.find((f) => f.id === selectedFolderId)?.name || '선택된 폴더';
+
   return (
     <div className="flex-1 bg-slate-50 p-8 overflow-y-auto">
       <div className="max-w-5xl mx-auto space-y-8">
-        
-        {/* 헤더 안내 문구 */}
         <div>
           <h1 className="text-2xl font-extrabold text-slate-900">장소 관리</h1>
           <p className="text-xs text-slate-500 mt-1">
@@ -177,16 +260,8 @@ const japanTripFolder = [
               return (
                 <button
                   key={folder.id}
-                  onClick={() => {
-                    setSelectedFolderId(folder.id)
-                    if (folder.id === 'japan-trip') {
-                        setPlaces(japanTripFolder);
-                    }else if (folder.id === 'fav-cafes') {  
-                        setPlaces(favCafesFolder);
-                    }else {
-                        setPlaces(myPlacesFolder);
-                    }
-                  }}
+                  type="button"
+                  onClick={() => setSelectedFolderId(folder.id)}
                   className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-semibold shrink-0 transition-all cursor-pointer ${
                     isSelected
                       ? currentTheme.activeBtn
@@ -206,7 +281,8 @@ const japanTripFolder = [
 
             {/* 폴더 추가 버튼 */}
             <button
-              onClick={() => alert('새 폴더 생성 모달 오픈 예정')}
+              type="button"
+              onClick={() => setIsCreateFolderOpen(true)}
               className={`flex items-center gap-1.5 px-4 py-2.5 rounded-xl border border-dashed border-slate-300 bg-white/50 text-slate-600 text-xs font-semibold hover:bg-white transition shrink-0 cursor-pointer ${currentTheme.addHover}`}
             >
               <Plus className="w-4 h-4" />
@@ -259,25 +335,31 @@ const japanTripFolder = [
 
             {/* 3. 장소 리스트 카드들 */}
             <div className="space-y-3">
-              {filteredPlaces.length > 0 ? (
+              {isLoadingPlaces ? (
+                <div className="py-16 text-center text-slate-400 text-xs">
+                  장소 목록을 불러오는 중입니다...
+                </div>
+              ) : filteredPlaces.length > 0 ? (
                 filteredPlaces.map((place, index) => {
                   const photoCount = place.imageUrls.length;
                   const thumbnail = place.imageUrls[0];
 
                   return (
-                    <div 
+                    <div
                       key={place.id}
                       className="flex items-center gap-4 p-4 rounded-xl border border-slate-100 bg-slate-50/50 hover:bg-slate-50 hover:border-slate-200 transition group"
                     >
-                      {/* 숫자 카운팅 */}
                       <span className="text-xs font-bold text-slate-400 w-5 text-center shrink-0">
                         {index + 1}
                       </span>
 
-                      {/* 대표 사진 및 사진 개수 뱃지 */}
                       <div className="relative w-16 h-16 rounded-xl overflow-hidden bg-slate-200 shrink-0">
                         {thumbnail ? (
-                          <img src={thumbnail} alt={place.name} className="w-full h-full object-cover" />
+                          <img
+                            src={thumbnail}
+                            alt={place.name}
+                            className="w-full h-full object-cover"
+                          />
                         ) : (
                           <div className="w-full h-full flex items-center justify-center text-slate-400">
                             <ImageIcon className="w-5 h-5" />
@@ -290,10 +372,11 @@ const japanTripFolder = [
                         )}
                       </div>
 
-                      {/* 장소 정보 (이름, 국가/도시, 별점, 코멘트) */}
                       <div className="flex-1 min-w-0">
                         <div className="flex items-center gap-2">
-                          <h4 className="text-xs font-bold text-slate-900 truncate">{place.name}</h4>
+                          <h4 className="text-xs font-bold text-slate-900 truncate">
+                            {place.name}
+                          </h4>
                           <span className="text-[11px] text-slate-400 flex items-center gap-0.5 shrink-0">
                             <MapPin className="w-3 h-3" />
                             {place.country} / {place.city}
@@ -307,13 +390,13 @@ const japanTripFolder = [
                           </span>
                         </div>
 
-                        <p className="text-xs text-slate-500 mt-1 truncate">
-                          {place.comment}
-                        </p>
+                        <p className="text-xs text-slate-500 mt-1 truncate">{place.comment}</p>
                       </div>
 
-                      {/* 우측 액션 버튼 (옵션) */}
-                      <button className="p-2 text-slate-400 hover:text-slate-600 rounded-lg hover:bg-white transition opacity-0 group-hover:opacity-100 cursor-pointer">
+                      <button
+                        type="button"
+                        className="p-2 text-slate-400 hover:text-slate-600 rounded-lg hover:bg-white transition opacity-0 group-hover:opacity-100 cursor-pointer"
+                      >
                         <MoreVertical className="w-4 h-4" />
                       </button>
                     </div>
@@ -331,6 +414,15 @@ const japanTripFolder = [
         </div>
 
       </div>
+      <FolderCreateModal
+        isOpen={isCreateFolderOpen}
+        onClose={() => setIsCreateFolderOpen(false)}
+        userId={user?.id}
+        nextSortNum={folders.length}
+        onCreated={handleFolderCreated}
+        themeColor={themeColor}
+        focusBorderClass={currentTheme.focusBorder}
+      />
     </div>
   );
 };
