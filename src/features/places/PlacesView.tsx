@@ -13,6 +13,9 @@ import { useAuthStore } from '../../store/useAuthStore';
 import { useSettingsStore } from '../../store/useSettingsStore'; // 💡 테마 상태 스토어 임포트
 import { supabase } from '../../lib/supabase';
 import { FolderCreateModal, type CreatedFolderItem } from '../../components/folders/FolderCreateModal';
+import type { Place } from '../../types/place';
+import { PlaceDetailModal } from '../../components/map/PlaceDetailModal';
+import { placeService } from '../../services/placeService';
 
 interface PlaceItem {
   id: string;
@@ -88,6 +91,118 @@ export const PlacesView: React.FC = () => {
   const [sortBy, setSortBy] = useState<'name' | 'rating' | 'date'>('name');
 
   const [isCreateFolderOpen, setIsCreateFolderOpen] = useState<boolean>(false);
+
+  const [selectedPlace, setSelectedPlace] = useState<Place | null>(null);
+
+  // PlaceItem -> PlaceDetailModal용 Place 객체 변환
+  const mapItemToDetailPlace = (item: PlaceItem): Place => ({
+    ...(item as unknown as Place),
+    id: item.id,
+    user_id: user?.id ?? '',
+    name: item.name,
+    country: item.country,
+    city: item.city,
+    address: (item as unknown as { address?: string }).address ?? '',
+    rating: item.rating,
+    review: item.comment,
+    image_urls: item.imageUrls,
+  });
+
+  // 모달에서 수정 저장 시 목록 및 모달 상태 반영
+  const handleUpdatePlace = async (
+    placeId: string,
+    updatedData: Partial<Place> & { lat?: number; lng?: number },
+    folderIds?: string[]
+  ) => {
+    // 1. Supabase places 테이블 업데이트 payload 구성
+    const dbUpdatePayload: Record<string, unknown> = {};
+
+    if (updatedData.name !== undefined) dbUpdatePayload.name = updatedData.name;
+    if (updatedData.country !== undefined) dbUpdatePayload.country = updatedData.country;
+    if (updatedData.city !== undefined) dbUpdatePayload.city = updatedData.city;
+    if (updatedData.address !== undefined) dbUpdatePayload.address = updatedData.address;
+    if (updatedData.rating !== undefined) dbUpdatePayload.rating = updatedData.rating;
+
+    if (updatedData.review !== undefined) {
+      dbUpdatePayload.review = updatedData.review;
+    }
+
+    // 자동완성 선택으로 갱신된 좌표가 있다면 함께 저장 (DB 컬럼명 확인 후 조정)
+    if (updatedData.lat !== undefined) dbUpdatePayload.lat = updatedData.lat;
+    if (updatedData.lng !== undefined) dbUpdatePayload.lng = updatedData.lng;
+
+    const { data: updatedRow, error } = await supabase
+      .from('places')
+      .update(dbUpdatePayload)
+      .eq('id', placeId)
+      .select()
+      .single();
+
+    if (error) {
+      console.error('장소 DB 업데이트 실패:', error);
+      alert('장소 정보 저장 중 오류가 발생했습니다.');
+      return;
+    }
+
+    // 2. 목록(places) 상태 갱신
+    setPlaces((prev) => {
+      const nextList = prev.map((item) => {
+        if (item.id !== placeId) return item;
+
+        const nextReview =
+          updatedData.review !== undefined
+            ? updatedData.review
+            : (updatedRow?.review ?? item.review);
+        const nextComment =
+          updatedData.review !== undefined
+            ? updatedData.review
+            : (updatedRow?.comment ?? item.comment);
+        const nextImageUrls =
+          updatedData.image_urls !== undefined
+            ? updatedData.image_urls
+            : (updatedRow?.image_urls ?? item.imageUrls);
+
+        return {
+          ...item,
+          ...updatedRow,
+          name: updatedData.name ?? updatedRow?.name ?? item.name,
+          country: updatedData.country ?? updatedRow?.country ?? item.country,
+          city: updatedData.city ?? updatedRow?.city ?? item.city,
+          address: updatedData.address ?? updatedRow?.address ?? item.address,
+          rating: updatedData.rating ?? updatedRow?.rating ?? item.rating,
+          review: nextReview,
+          comment: nextComment,
+          imageUrls: nextImageUrls,
+        };
+      });
+
+      // 현재 선택된 폴더에서 제외된 경우 목록에서 제거
+      if (folderIds && selectedFolderId && !folderIds.includes(selectedFolderId)) {
+        return nextList.filter((item) => item.id !== placeId);
+      }
+
+      return nextList;
+    });
+
+    // 3. 상세 모달용 selectedPlace 상태 갱신
+    setSelectedPlace((prev) => {
+      if (!prev || prev.id !== placeId) return prev;
+      return {
+        ...prev,
+        ...updatedData,
+        ...updatedRow,
+        review: updatedData.review ?? updatedRow?.review ?? prev.review,
+      };
+    });
+  };
+
+  // 모달에서 삭제 시 목록에서 제거 및 닫기
+  const handleDeletePlace = (placeId: string) => {
+    setPlaces((prev) => prev.filter((item) => item.id !== placeId));
+    setSelectedPlace((prev) => (prev?.id === placeId ? null : prev));
+  };
+
+
 
   const handleFolderCreated = (newFolder: CreatedFolderItem) => {
     setFolders((prev) => [...prev, newFolder]);
@@ -183,6 +298,7 @@ export const PlacesView: React.FC = () => {
             name: row.name ?? '',
             country: row.country ?? '',
             city: row.city ?? '',
+            address: row.address ?? '',
             rating: Number(row.rating ?? 0),
             comment: row.comment ?? row.review ?? '',
             imageUrls: Array.isArray(row.image_urls)
@@ -347,6 +463,7 @@ export const PlacesView: React.FC = () => {
                   return (
                     <div
                       key={place.id}
+                      onClick={() => setSelectedPlace(mapItemToDetailPlace(place))}
                       className="flex items-center gap-4 p-4 rounded-xl border border-slate-100 bg-slate-50/50 hover:bg-slate-50 hover:border-slate-200 transition group"
                     >
                       <span className="text-xs font-bold text-slate-400 w-5 text-center shrink-0">
@@ -395,6 +512,10 @@ export const PlacesView: React.FC = () => {
 
                       <button
                         type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setSelectedPlace(mapItemToDetailPlace(place));
+                        }}
                         className="p-2 text-slate-400 hover:text-slate-600 rounded-lg hover:bg-white transition opacity-0 group-hover:opacity-100 cursor-pointer"
                       >
                         <MoreVertical className="w-4 h-4" />
@@ -408,11 +529,8 @@ export const PlacesView: React.FC = () => {
                 </div>
               )}
             </div>
-
           </div>
-
         </div>
-
       </div>
       <FolderCreateModal
         isOpen={isCreateFolderOpen}
@@ -423,6 +541,16 @@ export const PlacesView: React.FC = () => {
         themeColor={themeColor}
         focusBorderClass={currentTheme.focusBorder}
       />
+      <PlaceDetailModal
+            isOpen={Boolean(selectedPlace)}
+            onClose={() => setSelectedPlace(null)}
+            place={selectedPlace}
+            currentUserId={user?.id}
+            onDelete={handleDeletePlace}
+            onUpdate={handleUpdatePlace}
+            themeColor={themeColor}
+          />
     </div>
+    
   );
 };

@@ -178,7 +178,6 @@ export const FolderCreateModal: React.FC<FolderCreateModalProps> = ({
             />
           </div>
 
-          {/* 공개 여부 (라운드 체크 / 라디오 형태) */}
           <div>
             <label className="mb-1.5 block text-xs font-semibold text-slate-700">
               공개 여부
